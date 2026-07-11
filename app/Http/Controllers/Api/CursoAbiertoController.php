@@ -13,14 +13,21 @@ use App\Http\Requests\UpdateCursoAbiertoRequest;
 use App\Services\InstructorConflictValidator;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class CursoAbiertoController extends Controller
 {
     public function index(Request $request)
     {
-        $query = CursoAbierto::with(['catalogo', 'docente', 'ciudad', 'modulos', 'matriculas'])
-            ->withCount(['matriculas as estudiantes_inscritos']);
+        $cacheKey = 'cursos-abiertos.' . md5(json_encode($request->only([
+            'catalogo_curso_id', 'semestre', 'docente_id', 'vigentes', 'no_iniciados',
+            'modalidad', 'ciudad_id', 'activos', 'buscar', 'search', 'page', 'per_page'
+        ])));
+
+        $data = Cache::remember($cacheKey, now()->addMinutes(5), function () use ($request) {
+        $query = CursoAbierto::with(['catalogo:id,nombre,categoria', 'docente:id,nombres,apellidos', 'ciudad:id,nombre'])
+            ->withCount(['modulos', 'matriculas as estudiantes_inscritos']);
 
         if ($request->has('catalogo_curso_id')) {
             $query->where('catalogo_curso_id', $request->catalogo_curso_id);
@@ -62,7 +69,7 @@ class CursoAbiertoController extends Controller
         $perPage = $request->get('per_page', 15);
         $cursos = $query->paginate($perPage);
 
-        return response()->json([
+        return json_decode(json_encode([
             'data' => $cursos->items(),
             'meta' => [
                 'total' => $cursos->total(),
@@ -70,7 +77,10 @@ class CursoAbiertoController extends Controller
                 'current_page' => $cursos->currentPage(),
                 'last_page' => $cursos->lastPage(),
             ]
-        ]);
+        ]), true);
+        });
+
+        return response()->json($data);
     }
 
     public function store(StoreCursoAbiertoRequest $request, InstructorConflictValidator $conflictValidator)

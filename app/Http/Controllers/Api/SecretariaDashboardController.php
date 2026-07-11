@@ -16,70 +16,73 @@ use App\Models\Services\ReservaRadio;
 use App\Models\Services\TrabajoEdicion;
 use App\Services\AgendaService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class SecretariaDashboardController extends Controller
 {
     public function index(): JsonResponse
     {
-        $pagosPendientesHoy = TransaccionIngreso::whereDate('fecha_pago', today())
-            ->where('estado_verificacion', 'pendiente')
-            ->count();
+        $data = Cache::remember('dashboard.secretaria', now()->addMinutes(5), function () {
+            $pagosPendientesHoy = TransaccionIngreso::whereDate('fecha_pago', today())
+                ->where('estado_verificacion', 'pendiente')
+                ->count();
 
-        $matriculasRecientes = Matricula::with([
-            'estudiante:id,nombres,apellidos,cedula',
-            'cursoAbierto:id,nombre_instancia,catalogo_curso_id',
-            'cursoAbierto.catalogo:id,nombre',
-        ])
-            ->where('fecha_inscripcion', '>=', now()->subDays(7))
-            ->orderBy('fecha_inscripcion', 'desc')
-            ->take(10)
-            ->get()
-            ->map(fn($m) => [
-                'id' => $m->id,
-                'estudiante_nombre' => $m->estudiante?->nombres . ' ' . $m->estudiante?->apellidos,
-                'curso' => $m->cursoAbierto?->catalogo?->nombre ?? $m->cursoAbierto?->nombre,
-                'fecha' => $m->fecha_inscripcion?->format('Y-m-d') ?? '',
-                'estado' => $m->estado,
-            ]);
+            $matriculasRecientes = Matricula::with([
+                'estudiante:id,nombres,apellidos,cedula',
+                'cursoAbierto:id,nombre_instancia,catalogo_curso_id',
+                'cursoAbierto.catalogo:id,nombre',
+            ])
+                ->where('fecha_inscripcion', '>=', now()->subDays(7))
+                ->orderBy('fecha_inscripcion', 'desc')
+                ->take(10)
+                ->get()
+                ->map(fn($m) => [
+                    'id' => $m->id,
+                    'estudiante_nombre' => $m->estudiante?->nombres . ' ' . $m->estudiante?->apellidos,
+                    'curso' => $m->cursoAbierto?->catalogo?->nombre ?? $m->cursoAbierto?->nombre,
+                    'fecha' => $m->fecha_inscripcion?->format('Y-m-d') ?? '',
+                    'estado' => $m->estado,
+                ]);
 
-        $cursosConCupo = CursoAbierto::with([
-            'catalogo:id,nombre',
-            'horario:id,dia_semana,hora_inicio,hora_fin',
-        ])
-            ->withCount('matriculas as inscritos')
-            ->where('es_activo', true)
-            ->whereRaw(
-                '(SELECT COUNT(*) FROM academic.matriculas WHERE '
-                . 'academic.matriculas.curso_abierto_id = academic.cursos_abiertos.id '
-                . 'AND academic.matriculas.deleted_at IS NULL) < academic.cursos_abiertos.capacidad_maxima'
-            )
-            ->orderBy('fecha_inicio', 'asc')
-            ->take(10)
-            ->get()
-            ->map(fn($c) => [
-                'id' => $c->id,
-                'nombre' => $c->catalogo?->nombre ?? $c->nombre_instancia,
-                'inscritos' => (int) $c->inscritos,
-                'capacidad' => (int) $c->capacidad_maxima,
-                'disponibles' => $c->capacidad_maxima - (int) $c->inscritos,
-                'fecha_inicio' => $c->fecha_inicio?->format('Y-m-d'),
-            ]);
+            $cursosConCupo = CursoAbierto::with([
+                'catalogo:id,nombre',
+                'horario:id,dia_semana,hora_inicio,hora_fin',
+            ])
+                ->withCount('matriculas as inscritos')
+                ->where('es_activo', true)
+                ->whereRaw(
+                    '(SELECT COUNT(*) FROM academic.matriculas WHERE '
+                    . 'academic.matriculas.curso_abierto_id = academic.cursos_abiertos.id '
+                    . 'AND academic.matriculas.deleted_at IS NULL) < academic.cursos_abiertos.capacidad_maxima'
+                )
+                ->orderBy('fecha_inicio', 'asc')
+                ->take(10)
+                ->get()
+                ->map(fn($c) => [
+                    'id' => $c->id,
+                    'nombre' => $c->catalogo?->nombre ?? $c->nombre_instancia,
+                    'inscritos' => (int) $c->inscritos,
+                    'capacidad' => (int) $c->capacidad_maxima,
+                    'disponibles' => $c->capacidad_maxima - (int) $c->inscritos,
+                    'fecha_inicio' => $c->fecha_inicio?->format('Y-m-d'),
+                ]);
 
-        $servicios = [
-            'podcast_activas' => ReservaPodcast::whereIn('estado', ['reservado', 'confirmado'])->count(),
-            'edicion_pendientes' => TrabajoEdicion::whereIn('estado', ['recibido', 'en_proceso'])->count(),
-            'alquileres_activos' => AlquilerEquipo::whereNull('fecha_recepcion')->count(),
-        ];
+            $servicios = [
+                'podcast_activas' => ReservaPodcast::whereIn('estado', ['reservado', 'confirmado'])->count(),
+                'edicion_pendientes' => TrabajoEdicion::whereIn('estado', ['recibido', 'en_proceso'])->count(),
+                'alquileres_activos' => AlquilerEquipo::whereNull('fecha_recepcion')->count(),
+            ];
 
-        return response()->json([
-            'datos' => [
+            return json_decode(json_encode([
                 'pagos_pendientes_hoy' => $pagosPendientesHoy,
                 'matriculas_recientes' => $matriculasRecientes,
                 'cursos_con_cupo' => $cursosConCupo,
                 'estado_servicios' => $servicios,
-            ],
-        ]);
+            ]), true);
+        });
+
+        return response()->json(['datos' => $data]);
     }
 
     public function agendaHoy(): JsonResponse

@@ -13,26 +13,35 @@ class CursoAbiertoResource extends JsonResource
             'id' => $this->id,
             'nombre_instancia' => $this->nombre_instancia,
             'semestre' => $this->semestre,
+            'modalidad' => $this->modalidad,
             'fecha_inicio' => $this->fecha_inicio?->format('Y-m-d'),
             'fecha_fin' => $this->fecha_fin?->format('Y-m-d'),
-            'capacidad_maxima' => $this->capacidad_maxima,
-            'estudiantes_inscritos' => $this->estudiantes_inscritos ?? $this->matriculas_count,
             'precio_base' => $this->precio_base,
-            'modalidad' => $this->modalidad,
+            'capacidad' => $this->capacidad,
             'es_activo' => $this->es_activo,
-            'observaciones' => $this->observaciones,
-            'catalogo' => $this->whenLoaded('catalogo', fn() => [
+            'created_at' => $this->created_at,
+            'catalogo' => $this->whenLoaded('catalogo', fn() => $this->catalogo ? [
                 'id' => $this->catalogo->id,
                 'nombre' => $this->catalogo->nombre,
-            ]),
+                'categoria' => $this->catalogo->categoria,
+            ] : null),
             'docente' => $this->whenLoaded('docente', fn() => $this->docente ? [
                 'id' => $this->docente->id,
-                'nombre' => $this->docente->nombres . ' ' . ($this->docente->apellidos ?? ''),
+                'nombres' => $this->docente->nombres,
+                'apellidos' => $this->docente->apellidos,
             ] : null),
-            'horario' => $this->whenLoaded('horario', fn() => $this->horario),
             'ciudad' => $this->whenLoaded('ciudad', fn() => $this->ciudad ? [
                 'id' => $this->ciudad->id,
                 'nombre' => $this->ciudad->nombre,
+            ] : null),
+            'estudiantes_inscritos' => $this->when(
+                $this->resource->relationLoaded('matriculas') || $this->resource->relationLoaded('estudiantes_inscritos'),
+                fn() => $this->matriculas_count ?? $this->estudiantes_inscritos_count ?? null
+            ),
+            'modulos_count' => $this->whenCounted('modulos'),
+            'horario' => $this->whenLoaded('horario', fn() => $this->horario ? [
+                'id' => $this->horario->id,
+                'nombre' => $this->horario->nombre,
             ] : null),
         ];
     }

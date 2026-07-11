@@ -10,34 +10,38 @@ use Illuminate\Support\Facades\Storage;
 
 class StorageCleanupService
 {
-    const ALLOWED_FIELDS = [
-        \App\Models\Certificado::class => [
-            'archivo_pdf_url' => ['disk' => 's3', 'prefix' => ''],
-        ],
-        \App\Models\InscripcionTaller::class => [
-            'comprobante_url' => ['disk' => 's3', 'prefix' => ''],
-            'cedula_url' => ['disk' => 's3', 'prefix' => ''],
-        ],
-        \App\Models\SolicitudInscripcion::class => [
-            'archivo_comprobante_url' => ['disk' => 's3', 'prefix' => ''],
-            'archivo_cedula_url' => ['disk' => 's3', 'prefix' => ''],
-        ],
-        \App\Models\Matricula::class => [
-            'voucher_url' => ['disk' => 's3', 'prefix' => ''],
-        ],
-        \App\Models\Persona::class => [
-            'cedula_photo_url' => ['disk' => 's3', 'prefix' => ''],
-        ],
-        \App\Models\Services\Equipo::class => [
-            'foto_url' => ['disk' => 's3', 'prefix' => ''],
-        ],
-        \App\Models\TransaccionIngreso::class => [
-            'comprobante_url' => ['disk' => 's3', 'prefix' => ''],
-        ],
-        \App\Models\TransaccionEgreso::class => [
-            'comprobante_url' => ['disk' => 's3', 'prefix' => ''],
-        ],
-    ];
+    private static function getAllowedFields(): array
+    {
+        $disk = config('filesystems.default');
+        return [
+            \App\Models\Certificado::class => [
+                'archivo_pdf_url' => ['disk' => $disk, 'prefix' => ''],
+            ],
+            \App\Models\InscripcionTaller::class => [
+                'comprobante_url' => ['disk' => $disk, 'prefix' => ''],
+                'cedula_url' => ['disk' => $disk, 'prefix' => ''],
+            ],
+            \App\Models\SolicitudInscripcion::class => [
+                'archivo_comprobante_url' => ['disk' => $disk, 'prefix' => ''],
+                'archivo_cedula_url' => ['disk' => $disk, 'prefix' => ''],
+            ],
+            \App\Models\Matricula::class => [
+                'voucher_url' => ['disk' => $disk, 'prefix' => ''],
+            ],
+            \App\Models\Persona::class => [
+                'cedula_photo_url' => ['disk' => $disk, 'prefix' => ''],
+            ],
+            \App\Models\Services\Equipo::class => [
+                'foto_url' => ['disk' => $disk, 'prefix' => ''],
+            ],
+            \App\Models\TransaccionIngreso::class => [
+                'comprobante_url' => ['disk' => $disk, 'prefix' => ''],
+            ],
+            \App\Models\TransaccionEgreso::class => [
+                'comprobante_url' => ['disk' => $disk, 'prefix' => ''],
+            ],
+        ];
+    }
 
     /**
      * Eliminar un archivo físico del storage, registrando auditoría.
@@ -97,11 +101,12 @@ class StorageCleanupService
     {
         $modelClass = get_class($model);
 
-        if (!isset(self::ALLOWED_FIELDS[$modelClass])) {
+        $allowedFields = self::getAllowedFields();
+        if (!isset($allowedFields[$modelClass])) {
             return;
         }
 
-        foreach (self::ALLOWED_FIELDS[$modelClass] as $field => $config) {
+        foreach ($allowedFields[$modelClass] as $field => $config) {
             $path = $model->{$field};
             if (empty($path)) {
                 continue;
@@ -150,15 +155,16 @@ class StorageCleanupService
     {
         $modelClass = get_class($model);
 
-        if (!isset(self::ALLOWED_FIELDS[$modelClass])) {
+        $allowedFields = self::getAllowedFields();
+        if (!isset($allowedFields[$modelClass])) {
             throw new \InvalidArgumentException("El modelo {$modelClass} no está configurado para eliminación de archivos");
         }
 
-        if (!isset(self::ALLOWED_FIELDS[$modelClass][$field])) {
+        if (!isset($allowedFields[$modelClass][$field])) {
             throw new \InvalidArgumentException("El campo '{$field}' no está permitido para el modelo {$modelClass}");
         }
 
-        return self::ALLOWED_FIELDS[$modelClass][$field];
+        return $allowedFields[$modelClass][$field];
     }
 
     /**
@@ -168,9 +174,13 @@ class StorageCleanupService
      */
     private function extractStoragePath(string $path, array $config): string
     {
-        if ($config['disk'] === 's3' && str_starts_with($path, 'http')) {
+        if (str_starts_with($path, 'http')) {
             $parsed = parse_url($path);
-            return ltrim($parsed['path'] ?? '', '/');
+            $pathOnly = ltrim($parsed['path'] ?? '', '/');
+            if (str_starts_with($pathOnly, 'storage/')) {
+                return substr($pathOnly, 8);
+            }
+            return $pathOnly;
         }
         return str_replace($config['prefix'], '', $path);
     }
@@ -223,9 +233,10 @@ class StorageCleanupService
     {
         $results = ['total' => 0, 'eliminados' => 0, 'errores' => 0, 'detalles' => []];
 
+        $allowedFields = self::getAllowedFields();
         $modelsConfig = $modelClass
-            ? [$modelClass => self::ALLOWED_FIELDS[$modelClass] ?? []]
-            : self::ALLOWED_FIELDS;
+            ? [$modelClass => $allowedFields[$modelClass] ?? []]
+            : $allowedFields;
 
         foreach ($modelsConfig as $class => $fields) {
             if ($field && !isset($fields[$field])) {

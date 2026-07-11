@@ -9,6 +9,7 @@ use App\Http\Requests\StoreCatalogoCursoRequest;
 use App\Http\Requests\UpdateCatalogoCursoRequest;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Carbon\Carbon;
 
@@ -16,41 +17,46 @@ class CatalogoCursoController extends Controller
 {
     public function index(Request $request)
     {
-        $query = CatalogoCurso::query();
+        $data = Cache::remember('catalogo-cursos.all', now()->addMinutes(30), function () use ($request) {
+            $query = CatalogoCurso::query();
 
-        if ($request->has('programa_id')) {
-            $query->where('programa_id', $request->programa_id);
-        }
+            if ($request->has('programa_id')) {
+                $query->where('programa_id', $request->programa_id);
+            }
 
-        if ($request->has('categoria')) {
-            $query->where('categoria', $request->categoria);
-        }
+            if ($request->has('categoria')) {
+                $query->where('categoria', $request->categoria);
+            }
 
-        if ($request->has('activos') && $request->activos == 'true') {
-            $query->activos();
-        }
+            if ($request->has('activos') && $request->activos == 'true') {
+                $query->activos();
+            }
 
-        if ($request->has('buscar')) {
-            $query->buscar($request->buscar);
-        }
+            if ($request->has('buscar')) {
+                $query->buscar($request->buscar);
+            }
 
-        $perPage = $request->get('per_page', 15);
-        $catalogos = $query->paginate($perPage);
+            $perPage = $request->get('per_page', 15);
+            $catalogos = $query->paginate($perPage);
 
-        return response()->json([
-            'data' => $catalogos->items(),
-            'meta' => [
-                'total' => $catalogos->total(),
-                'per_page' => $catalogos->perPage(),
-                'current_page' => $catalogos->currentPage(),
-                'last_page' => $catalogos->lastPage(),
-            ]
-        ]);
+            return json_decode(json_encode([
+                'data' => $catalogos->items(),
+                'meta' => [
+                    'total' => $catalogos->total(),
+                    'per_page' => $catalogos->perPage(),
+                    'current_page' => $catalogos->currentPage(),
+                    'last_page' => $catalogos->lastPage(),
+                ]
+            ]), true);
+        });
+
+        return response()->json($data);
     }
 
     public function store(StoreCatalogoCursoRequest $request)
     {
         $catalogo = CatalogoCurso::create($request->validated());
+        Cache::forget('catalogo-cursos.all');
         return response()->json(['data' => $catalogo, 'message' => 'Creado exitosamente'], Response::HTTP_CREATED);
     }
 
@@ -64,12 +70,14 @@ class CatalogoCursoController extends Controller
     {
         $catalogo = CatalogoCurso::with(['programa'])->findOrFail($id);
         $catalogo->update($request->validated());
+        Cache::forget('catalogo-cursos.all');
         return response()->json(['data' => $catalogo, 'message' => 'Actualizado exitosamente']);
     }
 
     public function destroy($id)
     {
         CatalogoCurso::findOrFail($id)->delete();
+        Cache::forget('catalogo-cursos.all');
         return response()->json(['message' => 'Eliminado exitosamente']);
     }
 
@@ -83,8 +91,8 @@ class CatalogoCursoController extends Controller
             'imagen' => 'required|image|mimes:jpeg,png,jpg,webp|max:2048',
         ]);
 
-        $path = $request->file('imagen')->store('catalogos', 's3');
-        $url = Storage::disk('s3')->url($path);
+        $path = $request->file('imagen')->store('catalogos');
+        $url = Storage::disk()->url($path);
 
         return response()->json([
             'data' => ['url' => $url, 'path' => $path],

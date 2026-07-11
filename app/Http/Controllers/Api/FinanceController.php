@@ -28,6 +28,9 @@ class FinanceController extends Controller
 {
     public function getCuentas(Request $request): JsonResponse
     {
+        $cacheKey = 'cuentas.' . md5(json_encode($request->only(['recientes', 'per_page', 'origen', 'estado', 'search', 'modalidad'])));
+
+        $data = Cache::remember($cacheKey, now()->addMinutes(1), function () use ($request) {
         $recientes = $request->boolean('recientes');
         $perPage = (int) $request->get('per_page', 15);
         $origen = $request->get('origen');
@@ -273,13 +276,16 @@ class FinanceController extends Controller
         $offset = max(0, ($request->get('page', 1) - 1)) * $perPage;
         $pagina = $todas->slice($offset, $perPage)->values();
 
-        return response()->json([
+        return json_decode(json_encode([
             'data' => $pagina,
             'current_page' => (int) $request->get('page', 1),
             'per_page' => $perPage,
             'total' => $todas->count(),
             'last_page' => max(1, (int) ceil($todas->count() / $perPage)),
-        ]);
+        ]), true);
+        });
+
+        return response()->json($data);
     }
 
     public function getCuentaDetalle($id): JsonResponse
@@ -324,6 +330,7 @@ class FinanceController extends Controller
             $talleresIdsConCuenta = CuentaPorCobrar::whereNotNull('inscripcion_taller_id')->pluck('inscripcion_taller_id')->toArray();
             $talleresSinCuenta = InscripcionTaller::whereNotIn('id', $talleresIdsConCuenta)
                 ->where('estado', 'activo')
+                ->with('taller')
                 ->get();
 
             $totalTalleresSinCuenta = $talleresSinCuenta->sum(fn($t) => (float) ($t->monto_pagado ?? $t->precio_pagado ?? 0));
@@ -354,6 +361,7 @@ class FinanceController extends Controller
             $aulasIds = CuentaPorCobrar::whereNotNull('reserva_aula_id')->pluck('reserva_aula_id')->toArray();
             $aulasSinCuenta = ReservaAula::whereNotIn('id', $aulasIds)
                 ->whereIn('estado', ['reservado', 'confirmado', 'en_progreso'])
+                ->with(['aula', 'persona', 'clienteExterno'])
                 ->get();
             foreach ($aulasSinCuenta as $r) {
                 $serviciosItems[] = [
@@ -372,6 +380,7 @@ class FinanceController extends Controller
             $podcastIds = CuentaPorCobrar::whereNotNull('reserva_podcast_id')->pluck('reserva_podcast_id')->toArray();
             $podcastSinCuenta = ReservaPodcast::whereNotIn('id', $podcastIds)
                 ->whereIn('estado', ['reservado', 'confirmado', 'en_progreso'])
+                ->with(['paquete', 'persona', 'clienteExterno'])
                 ->get();
             foreach ($podcastSinCuenta as $r) {
                 $nombreServicio = $r->titulo ?: ($r->paquete?->nombre ?? 'Podcast');
@@ -392,6 +401,7 @@ class FinanceController extends Controller
             $equiposIds = CuentaPorCobrar::whereNotNull('alquiler_equipo_id')->pluck('alquiler_equipo_id')->toArray();
             $equiposSinCuenta = AlquilerEquipo::whereNotIn('id', $equiposIds)
                 ->whereIn('estado', ['pendiente', 'activo', 'entregado'])
+                ->with(['equipo', 'persona', 'clienteExterno'])
                 ->get();
             foreach ($equiposSinCuenta as $r) {
                 $serviciosItems[] = [
@@ -412,14 +422,26 @@ class FinanceController extends Controller
                 ->whereNotIn('id', $streamingIds)
                 ->whereIn('estado', ['reservado', 'confirmado', 'en_progreso'])
                 ->get();
+
+            $streamingPersonaIds = $streamingSinCuenta->pluck('persona_id')->filter()->unique()->toArray();
+            $streamingExternoIds = $streamingSinCuenta->pluck('cliente_externo_id')->filter()->unique()->toArray();
+            $streamingPersonas = [];
+            $streamingExternos = [];
+            if (!empty($streamingPersonaIds)) {
+                $streamingPersonas = \App\Models\Persona::whereIn('id', $streamingPersonaIds)->get()->keyBy('id');
+            }
+            if (!empty($streamingExternoIds)) {
+                $streamingExternos = \App\Models\ClienteExterno::whereIn('id', $streamingExternoIds)->get()->keyBy('id');
+            }
+
             foreach ($streamingSinCuenta as $r) {
                 $nombrePersona = '';
-                if ($r->persona_id) {
-                    $p = \App\Models\Persona::find($r->persona_id);
-                    $nombrePersona = $p ? trim(($p->nombres ?? '') . ' ' . ($p->apellidos ?? '')) : '';
-                } elseif ($r->cliente_externo_id) {
-                    $c = \App\Models\ClienteExterno::find($r->cliente_externo_id);
-                    $nombrePersona = $c ? trim(($c->nombres ?? '') . ' ' . ($c->apellidos ?? '')) : '';
+                if ($r->persona_id && isset($streamingPersonas[$r->persona_id])) {
+                    $p = $streamingPersonas[$r->persona_id];
+                    $nombrePersona = trim(($p->nombres ?? '') . ' ' . ($p->apellidos ?? ''));
+                } elseif ($r->cliente_externo_id && isset($streamingExternos[$r->cliente_externo_id])) {
+                    $c = $streamingExternos[$r->cliente_externo_id];
+                    $nombrePersona = trim(($c->nombres ?? '') . ' ' . ($c->apellidos ?? ''));
                 }
                 $serviciosItems[] = [
                     'id' => $r->id,
@@ -439,14 +461,26 @@ class FinanceController extends Controller
                 ->whereNotIn('id', $produccionIds)
                 ->whereIn('estado', ['reservado', 'confirmado', 'en_progreso'])
                 ->get();
+
+            $produccionPersonaIds = $produccionSinCuenta->pluck('persona_id')->filter()->unique()->toArray();
+            $produccionExternoIds = $produccionSinCuenta->pluck('cliente_externo_id')->filter()->unique()->toArray();
+            $produccionPersonas = [];
+            $produccionExternos = [];
+            if (!empty($produccionPersonaIds)) {
+                $produccionPersonas = \App\Models\Persona::whereIn('id', $produccionPersonaIds)->get()->keyBy('id');
+            }
+            if (!empty($produccionExternoIds)) {
+                $produccionExternos = \App\Models\ClienteExterno::whereIn('id', $produccionExternoIds)->get()->keyBy('id');
+            }
+
             foreach ($produccionSinCuenta as $r) {
                 $nombrePersona = '';
-                if ($r->persona_id) {
-                    $p = \App\Models\Persona::find($r->persona_id);
-                    $nombrePersona = $p ? trim(($p->nombres ?? '') . ' ' . ($p->apellidos ?? '')) : '';
-                } elseif ($r->cliente_externo_id) {
-                    $c = \App\Models\ClienteExterno::find($r->cliente_externo_id);
-                    $nombrePersona = $c ? trim(($c->nombres ?? '') . ' ' . ($c->apellidos ?? '')) : '';
+                if ($r->persona_id && isset($produccionPersonas[$r->persona_id])) {
+                    $p = $produccionPersonas[$r->persona_id];
+                    $nombrePersona = trim(($p->nombres ?? '') . ' ' . ($p->apellidos ?? ''));
+                } elseif ($r->cliente_externo_id && isset($produccionExternos[$r->cliente_externo_id])) {
+                    $c = $produccionExternos[$r->cliente_externo_id];
+                    $nombrePersona = trim(($c->nombres ?? '') . ' ' . ($c->apellidos ?? ''));
                 }
                 $serviciosItems[] = [
                     'id' => $r->id,
@@ -715,6 +749,11 @@ class FinanceController extends Controller
             'observaciones' => 'nullable|string'
         ]);
 
+        $personaId = auth()->user()->persona_id ?? null;
+        if ($personaId && !\App\Models\Persona::where('id', $personaId)->exists()) {
+            $personaId = null;
+        }
+
         DB::beginTransaction();
         try {
             $cuenta = CuentaPorCobrar::lockForUpdate()->find($request->cuenta_cobrar_id);
@@ -722,11 +761,6 @@ class FinanceController extends Controller
             $saldo = $cuenta->monto_total - $cuenta->monto_abonado;
             if ($request->monto > ($saldo + 0.01)) { 
                 return response()->json(['mensaje' => 'El monto ($' . $request->monto . ') supera el saldo pendiente ($' . $saldo . ')'], 422);
-            }
-
-            $personaId = auth()->user()->persona_id ?? null;
-            if ($personaId && !\App\Models\Persona::where('id', $personaId)->exists()) {
-                $personaId = null;
             }
 
             $transaccion = TransaccionIngreso::create([
@@ -787,8 +821,8 @@ class FinanceController extends Controller
         $request->validate(['archivo' => 'required|file|image|max:5120']);
         $file = $request->file('archivo');
         $filename = \Illuminate\Support\Str::uuid() . '.' . $file->getClientOriginalExtension();
-        $path = $file->storeAs('comprobantes', $filename, 's3');
-        return response()->json(['data' => ['url' => Storage::disk('s3')->url($path)]], 201);
+        $path = $file->storeAs('comprobantes', $filename);
+        return response()->json(['data' => ['url' => Storage::disk()->url($path)]], 201);
     }
 
     public function registrarPagosIniciales(StorePagoInicialRequest $request): JsonResponse
@@ -878,6 +912,9 @@ class FinanceController extends Controller
 
     public function getHistorial(Request $request): JsonResponse
     {
+        $cacheKey = 'historial.' . md5(json_encode($request->only(['fecha_desde', 'fecha_hasta', 'search', 'page', 'per_page'])));
+
+        $data = Cache::remember($cacheKey, now()->addMinutes(2), function () use ($request) {
         // ── Ingresos ─────────────────────────────────────────────────────────
         $ingresosQuery = TransaccionIngreso::with([
             'lineaPagoModulo.modulo',
@@ -1071,13 +1108,16 @@ class FinanceController extends Controller
             return $item;
         });
 
-        return response()->json([
+        return json_decode(json_encode([
             'data' => $data,
             'current_page' => $currentPage,
             'per_page' => $perPage,
             'total' => $total,
             'last_page' => (int) ceil($total / $perPage),
-        ]);
+        ]), true);
+        });
+
+        return response()->json($data);
     }
 
     public function getTransaccionDetalle($id): JsonResponse
@@ -1645,6 +1685,9 @@ class FinanceController extends Controller
 
     public function getIngresos(Request $request): JsonResponse
     {
+        $cacheKey = 'ingresos.' . md5(json_encode($request->only(['fecha_desde', 'fecha_hasta', 'metodo_pago', 'categoria', 'search', 'page', 'per_page', 'order_by', 'order_dir'])));
+
+        $data = Cache::remember($cacheKey, now()->addMinutes(2), function () use ($request) {
         $query = TransaccionIngreso::with([
             'cuentaPorCobrar.matricula.estudiante',
             'cuentaPorCobrar.matricula.cursoAbierto.catalogo',
@@ -1890,7 +1933,7 @@ class FinanceController extends Controller
                 ->groupBy('metodo_pago')->orderByDesc('cnt')->value('metodo_pago'),
         ];
 
-        return response()->json([
+        return json_decode(json_encode([
             'totales' => $totales,
             'grafico' => $grafico,
             'grafico_metodo' => $graficoMetodo,
@@ -1902,8 +1945,10 @@ class FinanceController extends Controller
             'per_page' => $perPage,
             'total' => $totalAll,
             'last_page' => $lastPage,
-        ]);
+        ]), true);
+        });
 
+        return response()->json($data);
     }
 
     public function deleteArchivoIngreso(Request $request, string $id): JsonResponse

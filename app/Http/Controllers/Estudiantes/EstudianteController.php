@@ -20,6 +20,7 @@ use App\Models\EstudianteSegmento;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use League\Csv\Reader;
 use PhpOffice\PhpSpreadsheet\IOFactory;
@@ -30,7 +31,7 @@ class EstudianteController extends Controller
     {
         $internos = Persona::query()
             ->estudiantes()
-            ->with(['ciudad', 'perfilEstudiante', 'matriculas.cuentaPorCobrar', 'matriculas.lineasPago'])
+            ->with(['ciudad', 'perfilEstudiante', 'matriculas.cursoAbierto', 'matriculas.cuentaPorCobrar', 'matriculas.lineasPago'])
             ->whereNull('deleted_at')
             ->orderBy('nombres')
             ->get()
@@ -487,7 +488,35 @@ class EstudianteController extends Controller
                 ->values();
         }
 
-        $matriculasAcademica = $matriculasRaw->map(function ($matricula) {
+        $matriculas = $matriculasRaw->load(['cursoAbierto.catalogo', 'notas.modulo']);
+        $matriculaIds = $matriculas->pluck('id')->filter()->toArray();
+        $cursoAbiertoIds = $matriculas->pluck('curso_abierto_id')->filter()->unique()->toArray();
+
+        $clasesPorCurso = [];
+        if (!empty($cursoAbiertoIds)) {
+            $clasesPorCurso = DB::table('academic.clases')
+                ->join('academic.modulos', 'modulos.id', '=', 'clases.modulo_id')
+                ->whereIn('modulos.curso_abierto_id', $cursoAbiertoIds)
+                ->whereNull('clases.deleted_at')
+                ->selectRaw('modulos.curso_abierto_id, count(*) as total')
+                ->groupBy('modulos.curso_abierto_id')
+                ->get()
+                ->pluck('total', 'curso_abierto_id')
+                ->toArray();
+        }
+
+        $asistidasPorMatricula = [];
+        if (!empty($matriculaIds)) {
+            $asistidasPorMatricula = Asistencia::whereIn('matricula_id', $matriculaIds)
+                ->where('asistio', true)
+                ->selectRaw('matricula_id, count(*) as count')
+                ->groupBy('matricula_id')
+                ->get()
+                ->pluck('count', 'matricula_id')
+                ->toArray();
+        }
+
+        $matriculasAcademica = $matriculas->map(function ($matricula) use ($clasesPorCurso, $asistidasPorMatricula) {
             if (!$matricula->cursoAbierto) {
                 return [
                     'id' => $matricula->id,
@@ -500,14 +529,8 @@ class EstudianteController extends Controller
                 ];
             }
 
-            $totalClases = Clase::whereHas('modulo', function($q) use ($matricula) {
-                $q->where('curso_abierto_id', $matricula->curso_abierto_id);
-            })->count();
-
-            $asistidas = Asistencia::where('matricula_id', $matricula->id)
-                ->where('asistio', true)
-                ->count();
-
+            $totalClases = $clasesPorCurso[$matricula->curso_abierto_id] ?? 0;
+            $asistidas = $asistidasPorMatricula[$matricula->id] ?? 0;
             $porcentajeAsistencia = $totalClases > 0 ? round(($asistidas / $totalClases) * 100, 2) : 100;
 
             return [
@@ -557,23 +580,30 @@ class EstudianteController extends Controller
                 ->values();
         }
 
-        $matriculasData = $matriculasRaw->map(function ($matricula) {
-            $asistencias = Asistencia::where('matricula_id', $matricula->id)
+        $matriculaIds = $matriculasRaw->pluck('id')->filter()->toArray();
+
+        $todasAsistencias = collect();
+        if (!empty($matriculaIds)) {
+            $todasAsistencias = Asistencia::whereIn('matricula_id', $matriculaIds)
                 ->with(['clase:id,fecha_clase,hora_inicio,hora_fin,modulo_id',
                         'clase.modulo:id,nombre_modulo'])
-                ->get();
+                ->get()
+                ->groupBy('matricula_id');
+        }
 
-            if ($asistencias->isEmpty()) {
-                return null;
-            }
+        $cursosPorMatricula = $matriculasRaw->mapWithKeys(function ($m) {
+            $nombre = $m->cursoAbierto
+                ? ($m->cursoAbierto->catalogo->nombre ?? 'Sin nombre') . ' (' . $m->cursoAbierto->nombre_instancia . ')'
+                : 'Curso no encontrado';
+            return [$m->id => $nombre];
+        });
 
+        $matriculasData = $todasAsistencias->map(function ($asistencias, $matriculaId) use ($cursosPorMatricula) {
             $porModulo = $asistencias->groupBy(fn($a) => $a->clase->modulo_id);
 
             return [
-                'matricula_id' => $matricula->id,
-                'curso' => $matricula->cursoAbierto
-                    ? ($matricula->cursoAbierto->catalogo->nombre ?? 'Sin nombre') . ' (' . $matricula->cursoAbierto->nombre_instancia . ')'
-                    : 'Curso no encontrado',
+                'matricula_id' => $matriculaId,
+                'curso' => $cursosPorMatricula[$matriculaId] ?? 'Curso no encontrado',
                 'total_ausencias' => $asistencias->where('estado', 'ausente')->count(),
                 'total_tardanzas' => $asistencias->where('estado', 'tardanza')->count(),
                 'total_justificados' => $asistencias->where('estado', 'justificado')->count(),
@@ -593,7 +623,7 @@ class EstudianteController extends Controller
                     'total_justificados' => $items->where('estado', 'justificado')->count(),
                 ])->values(),
             ];
-        })->filter()->values();
+        })->values();
 
         return response()->json([
             'datos' => [
@@ -607,7 +637,7 @@ class EstudianteController extends Controller
     {
         $datos = $request->validated();
 
-        $estudiante = DB::transaction(function () use ($datos) {
+        $persona = DB::transaction(function () use ($datos) {
             $persona = Persona::create([
                 'tipo' => 'estudiante',
                 'cedula' => $datos['cedula'] ?? null,
@@ -628,8 +658,10 @@ class EstudianteController extends Controller
                 'edad' => $datos['edad'] ?? null,
             ]);
 
-            return $persona->load(['ciudad', 'perfilEstudiante']);
+            return $persona;
         });
+
+        $estudiante = $persona->load(['ciudad', 'perfilEstudiante']);
 
         return response()->json([
             'mensaje' => 'Estudiante registrado exitosamente.',
@@ -1495,55 +1527,59 @@ class EstudianteController extends Controller
      */
     public function stats(Request $request): JsonResponse
     {
-        $internosCount = Persona::query()
-            ->estudiantes()
-            ->whereNull('deleted_at')
-            ->count();
+        $data = Cache::remember('estudiantes.stats', now()->addMinutes(10), function () use ($request) {
+            $internosCount = Persona::query()
+                ->estudiantes()
+                ->whereNull('deleted_at')
+                ->count();
 
-        $externosCount = ClienteExterno::query()
-            ->whereHas('solicitudesInscripcion', fn($q) => $q->whereIn('estado', ['aprobado', 'matricula_creada']))
-            ->count();
+            $externosCount = ClienteExterno::query()
+                ->whereHas('solicitudesInscripcion', fn($q) => $q->whereIn('estado', ['aprobado', 'matricula_creada']))
+                ->count();
 
-        $porCiudad = Persona::query()
-            ->estudiantes()
-            ->whereNull('deleted_at')
-            ->whereNotNull('ciudad_id')
-            ->selectRaw('ciudad_id, count(*) as total')
-            ->groupBy('ciudad_id')
-            ->with('ciudad')
-            ->get()
-            ->map(fn($p) => [
-                'ciudad' => is_string($p->ciudad) ? $p->ciudad : ($p->ciudad->nombre ?? 'Sin ciudad'),
-                'total' => $p->total,
-            ]);
+            $porCiudad = Persona::query()
+                ->estudiantes()
+                ->whereNull('deleted_at')
+                ->whereNotNull('ciudad_id')
+                ->selectRaw('ciudad_id, count(*) as total')
+                ->groupBy('ciudad_id')
+                ->with('ciudad')
+                ->get()
+                ->map(fn($p) => [
+                    'ciudad' => is_string($p->ciudad) ? $p->ciudad : ($p->ciudad->nombre ?? 'Sin ciudad'),
+                    'total' => $p->total,
+                ]);
 
-        $matriculasStats = Matricula::query()
-            ->selectRaw("estado, count(*) as total")
-            ->groupBy('estado')
-            ->get()
-            ->pluck('total', 'estado');
+            $matriculasStats = Matricula::query()
+                ->selectRaw("estado, count(*) as total")
+                ->groupBy('estado')
+                ->get()
+                ->pluck('total', 'estado');
 
-        $promedioGeneral = Matricula::query()
-            ->whereNotNull('estudiante_id')
-            ->get()
-            ->avg(fn($m) => $m->calcularPromedio()) ?? 0;
+            $promedioGeneral = (float) DB::table('academic.notas')
+                ->join('academic.matriculas', 'academic.matriculas.id', '=', 'academic.notas.matricula_id')
+                ->whereNotNull('academic.matriculas.estudiante_id')
+                ->whereNull('academic.matriculas.deleted_at')
+                ->whereNull('academic.notas.deleted_at')
+                ->avg('academic.notas.calificacion') ?? 0;
 
-        $tasaAprobacion = Matricula::query()
-            ->whereNotNull('estudiante_id')
-            ->count();
+            $tasaAprobacion = Matricula::query()
+                ->whereNotNull('estudiante_id')
+                ->count();
 
-        $completadas = $matriculasStats->get('completado', 0);
-        $tasaCompletacion = $tasaAprobacion > 0 ? round(($completadas / $tasaAprobacion) * 100, 2) : 0;
+            $completadas = $matriculasStats->get('completado', 0);
+            $tasaCompletacion = $tasaAprobacion > 0 ? round(($completadas / $tasaAprobacion) * 100, 2) : 0;
 
-        return response()->json([
-        'datos' => [
-            'total_estudiantes' => $internosCount + $externosCount,
-            'por_ciudad' => $porCiudad,
+            return json_decode(json_encode([
+                'total_estudiantes' => $internosCount + $externosCount,
+                'por_ciudad' => $porCiudad,
                 'matriculas_por_estado' => $matriculasStats,
                 'promedio_general' => round((float) $promedioGeneral, 2),
                 'tasa_completacion' => $tasaCompletacion,
-            ],
-        ]);
+            ]), true);
+        });
+
+        return response()->json(['datos' => $data]);
     }
 
     /**
@@ -1551,20 +1587,24 @@ class EstudianteController extends Controller
      */
     public function segments(Request $request): JsonResponse
     {
-        $segmentos = EstudianteSegmento::query()
-            ->orderBy('nombre')
-            ->get()
-            ->map(function ($seg) {
-                return [
-                    'id' => $seg->id,
-                    'nombre' => $seg->nombre,
-                    'descripcion' => $seg->descripcion,
-                    'criterios' => $seg->criterios,
-                    'created_at' => $seg->created_at?->format('Y-m-d H:i'),
-                ];
-            });
+        $data = Cache::remember('estudiantes.segmentos', now()->addMinutes(10), function () {
+            return json_decode(json_encode(
+                EstudianteSegmento::query()
+                    ->orderBy('nombre')
+                    ->get()
+                    ->map(function ($seg) {
+                        return [
+                            'id' => $seg->id,
+                            'nombre' => $seg->nombre,
+                            'descripcion' => $seg->descripcion,
+                            'criterios' => $seg->criterios,
+                            'created_at' => $seg->created_at?->format('Y-m-d H:i'),
+                        ];
+                    })
+            ), true);
+        });
 
-        return response()->json(['datos' => $segmentos]);
+        return response()->json(['datos' => $data]);
     }
 
     public function storeSegment(Request $request): JsonResponse
@@ -1576,6 +1616,8 @@ class EstudianteController extends Controller
         ]);
 
         $segmento = EstudianteSegmento::create($validated);
+
+        Cache::forget('estudiantes.segmentos');
 
         return response()->json([
             'mensaje' => 'Segmento creado exitosamente.',
@@ -1593,6 +1635,8 @@ class EstudianteController extends Controller
     {
         $segmento = EstudianteSegmento::findOrFail($id);
         $segmento->delete();
+
+        Cache::forget('estudiantes.segmentos');
 
         return response()->json(['mensaje' => 'Segmento eliminado exitosamente.']);
     }
@@ -1871,7 +1915,7 @@ class EstudianteController extends Controller
 
         $internos = Persona::query()
             ->estudiantes()
-            ->with(['ciudad', 'perfilEstudiante', 'matriculas.cuentaPorCobrar'])
+            ->with(['ciudad', 'perfilEstudiante', 'matriculas.cursoAbierto', 'matriculas.cuentaPorCobrar', 'matriculas.lineasPago'])
             ->whereNull('deleted_at')
             ->orderBy('nombres');
 

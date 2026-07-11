@@ -8,6 +8,7 @@ use App\Http\Requests\StoreCiudadRequest;
 use App\Http\Requests\UpdateCiudadRequest;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class CiudadController extends Controller
@@ -49,6 +50,7 @@ class CiudadController extends Controller
     public function store(StoreCiudadRequest $request)
     {
         $ciudad = Ciudad::create($request->validated());
+        Cache::forget('ciudades.all');
 
         return response()->json([
             'data' => $ciudad,
@@ -77,6 +79,7 @@ class CiudadController extends Controller
     {
         $ciudad = Ciudad::findOrFail($id);
         $ciudad->update($request->validated());
+        Cache::forget('ciudades.all');
 
         return response()->json([
             'data' => $ciudad,
@@ -93,6 +96,7 @@ class CiudadController extends Controller
         try {
             $ciudad = Ciudad::findOrFail($id);
             $ciudad->delete();
+            Cache::forget('ciudades.all');
 
             return response()->json([
                 'message' => 'Ciudad eliminada exitosamente'
@@ -110,10 +114,10 @@ class CiudadController extends Controller
      */
     public function todas()
     {
-        $ciudades = Ciudad::orderBy('nombre', 'asc')->get();
+        $data = Cache::remember('ciudades.all', now()->addMinutes(60), function () {
+            return Ciudad::orderBy('nombre', 'asc')->get()->toArray();
+        });
 
-        return response()->json([
-            'data' => $ciudades
-        ]);
+        return response()->json(['data' => $data]);
     }
 }

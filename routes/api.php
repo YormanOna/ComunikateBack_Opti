@@ -47,6 +47,7 @@ use App\Http\Controllers\Api\InstructorPortalController;
 use App\Http\Controllers\Api\FinanceController;
 use App\Http\Controllers\Api\EstadisticasController;
 use App\Http\Controllers\Api\EgresoController;
+use App\Http\Controllers\Api\PingController;
 use App\Http\Controllers\Api\SecretariaDashboardController;
 use App\Http\Controllers\Api\SecretariaFinanceController;
 use App\Http\Controllers\Api\AgendaController;
@@ -60,7 +61,11 @@ use Illuminate\Support\Facades\Route;
     // PUBLIC ROUTES - REGISTRATION MODULE (FASE 12)
     // ========================================================================
 
-    // Catálogo de cursos disponibles (público)
+    // Health check / keep-alive para monitoreo externo
+    Route::get('ping', PingController::class)
+        ->name('ping');
+
+    // Cat\u00e1logo de cursos disponibles (p\u00fablico)
     Route::get('catalogo-cursos/disponibles', [CatalogoCursoController::class, 'disponibles'])
         ->name('catalogo-cursos.disponibles');
 

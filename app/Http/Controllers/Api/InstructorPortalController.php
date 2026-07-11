@@ -88,23 +88,38 @@ class InstructorPortalController extends Controller
 
         $matriculas = Matricula::where('curso_abierto_id', $id)
             ->with(['estudiante', 'notas', 'solicitudInscripcion.participanteExterno'])
-            ->get()
-            ->map(function ($matricula) {
-                $asistenciaStats = $this->calcularAsistenciaMatricula($matricula->id);
+            ->get();
+
+        $matriculaIds = $matriculas->pluck('id')->toArray();
+        $asistidasPorMatricula = [];
+        $totalClasesDelCurso = 0;
+
+        if (!empty($matriculaIds)) {
+            $totalClasesDelCurso = Clase::whereHas('modulo', fn($q) => $q->where('curso_abierto_id', $id))->count();
+            $asistidasPorMatricula = Asistencia::whereIn('matricula_id', $matriculaIds)
+                ->where('asistio', true)
+                ->selectRaw('matricula_id, count(*) as count')
+                ->groupBy('matricula_id')
+                ->get()
+                ->pluck('count', 'matricula_id')
+                ->toArray();
+        }
+
+        return response()->json([
+            'datos' => $matriculas->map(function ($matricula) use ($asistidasPorMatricula, $totalClasesDelCurso) {
+                $asistidas = $asistidasPorMatricula[$matricula->id] ?? 0;
+                $porcentaje = $totalClasesDelCurso > 0 ? round(($asistidas / $totalClasesDelCurso) * 100, 2) : 0;
                 return [
                     'id' => $matricula->id,
                     'estudiante' => $matricula->estudiante,
                     'participante_externo' => $matricula->solicitudInscripcion?->participanteExterno,
-                    'porcentaje_asistencia' => $asistenciaStats['porcentaje'],
-                    'clases_asistidas' => $asistenciaStats['asistidas'],
-                    'total_clases' => $asistenciaStats['total'],
+                    'porcentaje_asistencia' => $porcentaje,
+                    'clases_asistidas' => $asistidas,
+                    'total_clases' => $totalClasesDelCurso,
                     'notas' => $matricula->notas,
                     'estado' => $matricula->estado,
                 ];
-            });
-
-        return response()->json([
-            'datos' => $matriculas
+            })
         ]);
     }
 
@@ -195,9 +210,18 @@ class InstructorPortalController extends Controller
             ->orderBy('fecha_clase', 'asc')
             ->get();
 
-        // Podríamos agregar lógica para marcar si ya tienen asistencia
-        $clasesConEstado = $clases->map(function ($clase) {
-            $clase->asistencia_registrada = Asistencia::where('clase_id', $clase->id)->exists();
+        $claseIds = $clases->pluck('id')->toArray();
+        $asistenciaClaseIds = [];
+        if (!empty($claseIds)) {
+            $asistenciaClaseIds = Asistencia::whereIn('clase_id', $claseIds)
+                ->distinct('clase_id')
+                ->pluck('clase_id')
+                ->flip()
+                ->toArray();
+        }
+
+        $clasesConEstado = $clases->map(function ($clase) use ($asistenciaClaseIds) {
+            $clase->asistencia_registrada = isset($asistenciaClaseIds[$clase->id]);
             return $clase;
         });
 
